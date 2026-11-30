@@ -36,27 +36,75 @@ const commitMessage =
 
 // Validate one candidate entry line and return its character count.
 // The sealed scorer accepts UTF-8 text of 1 to 200 characters, a single
-// sentence, not only whitespace. Every failure names the rule that broke,
-// so a bad line tells the author exactly what to fix instead of failing
-// silently.
+// sentence, not only whitespace. Each rule names the gate it enforces and
+// runs in order; the first failure names its rule, so a bad line tells
+// the author exactly what to fix instead of failing silently.
+type EntryRule = { name: string; check: (text: string) => string | null };
+
+const entryRules: EntryRule[] = [
+  {
+    name: "length-1-200",
+    check: (text) => {
+      const chars = [...text].length;
+      return chars >= 1 && chars <= 200
+        ? null
+        : `commit message must be 1-200 characters, got ${chars}`;
+    },
+  },
+  {
+    name: "not-only-whitespace",
+    check: (text) =>
+      text.trim().length === 0
+        ? "commit message must not be only whitespace"
+        : null,
+  },
+  {
+    name: "single-sentence",
+    check: (text) => {
+      if (text.includes("\n")) {
+        return "commit message must be a single sentence (no newline)";
+      }
+      // A second sentence starts after a terminator (. ! ?) followed by
+      // a space and a capital letter, or a terminator glued to more text.
+      // The entry line carries no terminator at all, so any match here
+      // means the line split into two sentences.
+      const split = text.match(/[.!?](?=\s+[A-Z])|[.!?](?=\S)/g);
+      return split
+        ? "commit message must be exactly one sentence"
+        : null;
+    },
+  },
+  {
+    name: "no-leading-trailing-whitespace",
+    check: (text) =>
+      text !== text.trim()
+        ? "commit message must have no leading or trailing whitespace"
+        : null,
+  },
+  {
+    name: "no-double-spaces",
+    check: (text) =>
+      text.includes("  ")
+        ? "commit message must have no double spaces"
+        : null,
+  },
+  {
+    name: "commit-message-prefix",
+    check: (text) =>
+      /^fix:/.test(text)
+        ? null
+        : "commit message must open with a conventional-commit prefix (fix:)",
+  },
+];
+
 function validateEntry(text: string): number {
-  const chars = [...text].length;
-  if (chars < 1 || chars > 200) {
-    throw new Error(`commit message must be 1-200 characters, got ${chars}`);
+  for (const rule of entryRules) {
+    const problem = rule.check(text);
+    if (problem) {
+      throw new Error(`validation failed [${rule.name}]: ${problem}`);
+    }
   }
-  if (text.trim().length === 0) {
-    throw new Error("commit message must not be only whitespace");
-  }
-  if (text.includes("\n")) {
-    throw new Error("commit message must be a single sentence (no newline)");
-  }
-  if (text !== text.trim()) {
-    throw new Error("commit message must have no leading or trailing whitespace");
-  }
-  if (text.includes("  ")) {
-    throw new Error("commit message must have no double spaces");
-  }
-  return chars;
+  return [...text].length;
 }
 
 const chars = validateEntry(commitMessage);
@@ -69,12 +117,17 @@ writeFileSync(outPath, commitMessage, "utf8");
 
 // Read the file back and confirm it landed byte-for-byte: a truncated
 // or partial write must fail loudly here instead of exiting 0 and
-// letting the grader score a corrupted entry.
+// letting the grader score a corrupted entry. Compare both the string
+// and the UTF-8 byte length, so a multi-byte character mangled into a
+// replacement character is caught even if the character count survives.
 const written = readFileSync(outPath, "utf8");
-if (written !== commitMessage) {
+const expectedBytes = Buffer.byteLength(commitMessage, "utf8");
+const writtenBytes = Buffer.byteLength(written, "utf8");
+if (written !== commitMessage || writtenBytes !== expectedBytes) {
   throw new Error(
-    `entry.txt mismatch after write: expected ${chars} characters, ` +
-      `read back ${[...written].length} characters`,
+    `entry.txt mismatch after write: expected ${chars} characters ` +
+      `(${expectedBytes} bytes), read back ${[...written].length} ` +
+      `characters (${writtenBytes} bytes)`,
   );
 }
 console.log(`wrote ${chars}-character entry to ${outPath}`);
